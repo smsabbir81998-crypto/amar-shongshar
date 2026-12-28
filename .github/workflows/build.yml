@@ -34,7 +34,28 @@ jobs:
           s = open(p, encoding='utf-8').read().replace('<head>', '<head>' + shim, 1)
           open(p, 'w', encoding='utf-8').write(s)
           EOF
-          python3 patch.py
+          python3 patch.py 
+                    cp developer.jpg app/app/src/main/assets/
+          cat > patch2.py <<'EOF'
+          p = 'app/app/src/main/assets/index.html'
+          add = """<script>
+          window.addEventListener('load',function(){
+            var box=document.getElementById('voice-transcript');
+            var hint='এখানে আপনার কথা দেখাবে...';
+            box.contentEditable='true';
+            box.addEventListener('focus',function(){if(box.innerText.trim()===hint)box.innerText='';});
+            box.addEventListener('input',function(){finalTranscript=box.innerText;});
+            var img=document.createElement('img');
+            img.src='developer.jpg';
+            img.style.cssText='display:block;width:100%;border-radius:20px;margin-top:16px';
+            document.getElementById('screen-settings').appendChild(img);
+          });
+          </script>
+          """
+          s = open(p, encoding='utf-8').read().replace('</body>', add + '</body>', 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          EOF
+          python3 patch2.py
 
           cat > app/settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
