@@ -1,0 +1,160 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create Android project
+        run: |
+          M=app/app/src/main
+          mkdir -p $M/assets $M/java/com/sm/shongshar $M/res/drawable-nodpi
+          cp *.png $M/res/drawable-nodpi/icon.png
+          cp *.html $M/assets/index.html
+
+          cat > patch.py <<'EOF'
+          p = 'app/app/src/main/assets/index.html'
+          shim = """<script>
+          window.SpeechRecognition=function(){var r=this;
+            r.start=function(){window.__rec=r;r.onstart&&r.onstart();Android.listen();};
+            r.stop=function(){};};
+          window.__voice=function(t){var r=window.__rec;if(!r)return;
+            if(t)r.onresult({results:[[{transcript:t}]]});else r.onerror&&r.onerror();
+            r.onend&&r.onend();};
+          window.addEventListener('load',function(){window.exportBackup=function(){
+            Android.saveBackup(JSON.stringify({expenses:expenses,dues:dues,monthlyBudget:monthlyBudget},null,2));};});
+          </script>"""
+          s = open(p, encoding='utf-8').read().replace('<head>', '<head>' + shim, 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          EOF
+          python3 patch.py
+
+          cat > app/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.sm.shongshar'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.sm.shongshar'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > $M/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="আমার সংসার" android:icon="@drawable/icon"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > $M/java/com/sm/shongshar/MainActivity.java <<'EOF'
+          package com.sm.shongshar;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.speech.RecognizerIntent;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+          import java.util.ArrayList;
+          import org.json.JSONObject;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private String backup;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); }
+                          catch (Exception e) { toast("এটি খোলার অ্যাপ পাওয়া যায়নি"); }
+                          return true;
+                      }
+                  });
+                  web.addJavascriptInterface(this, "Android");
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+              @JavascriptInterface
+              public void listen() {
+                  runOnUiThread(() -> {
+                      Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                      try { startActivityForResult(i, 1); }
+                      catch (Exception e) { voice(""); toast("ভয়েস সার্ভিস পাওয়া যায়নি"); }
+                  });
+              }
+
+              @JavascriptInterface
+              public void saveBackup(String data) {
+                  backup = data;
+                  Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("application/json");
+                  i.putExtra(Intent.EXTRA_TITLE, "amar_shongshar_backup.json");
+                  runOnUiThread(() -> startActivityForResult(i, 2));
+              }
+
+              private void voice(String t) {
+                  web.evaluateJavascript("window.__voice(" + JSONObject.quote(t) + ")", null);
+              }
+
+              @Override
+              protected void onActivityResult(int code, int result, Intent data) {
+                  boolean ok = result == RESULT_OK && data != null;
+                  if (code == 1) {
+                      ArrayList<String> list = ok ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS) : null;
+                      voice(list == null || list.isEmpty() ? "" : list.get(0));
+                  } else if (code == 2 && ok) {
+                      try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                          out.write(backup.getBytes("UTF-8"));
+                          toast("ব্যাকআপ সেভ হয়েছে");
+                      } catch (Exception e) { toast("ব্যাকআপ সেভ হয়নি"); }
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: cd app && gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amar-shongshar-apk
+          path: app/app/build/outputs/apk/debug/app-debug.apk
